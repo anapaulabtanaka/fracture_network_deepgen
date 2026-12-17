@@ -21,8 +21,8 @@ A. P. B. Tanaka, P. Renard, J. Straubhaar, X. X. Liang, and D. Lauzon (2026).
 
 https://doi.org/10.5194/egusphere-egu26-11471
 
-“Natural fracture network generation using graph deep learning”. Journal of Structural Geology (in review).
-A. P. B. Tanaka, X. X. Liang, P. Renard, and J. Straubhaar (2026). 
+“Natural fracture network generation using graph deep learning”. Journal of Structural Geology.
+A. P. B. Tanaka, X. X. Liang, P. Renard, and J. Straubhaar (in review). 
 
 
 ## Data description
