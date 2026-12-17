@@ -6,7 +6,7 @@ Example of fracture networks generation using GraphRNN and DDPM.
 <br/>
 
 
-This repository is associated with presentation and submitted paper:
+This repository is associated with presentation and paper in review:
 
 **Fracture network modeling with graph deep learning**
 
@@ -21,9 +21,8 @@ A. P. B. Tanaka, P. Renard, J. Straubhaar, X. X. Liang, and D. Lauzon (2026).
 
 https://doi.org/10.5194/egusphere-egu26-11471
 
-A. P. B. Tanaka, X. X. Liang, P. Renard, and J. Straubhaar (2026). “Natural fracture network generation using graph deep learning”. 
-In review: Journal of Structural Geology.
-
+“Natural fracture network generation using graph deep learning”. Journal of Structural Geology (in review).
+A. P. B. Tanaka, X. X. Liang, P. Renard, and J. Straubhaar (2026). 
 
 
 ## Data description
