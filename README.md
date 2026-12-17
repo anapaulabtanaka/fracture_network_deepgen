@@ -17,12 +17,12 @@ This repository is associated with presentation and submitted paper:
 ## Journal reference
 
 “Fracture network modeling with graph deep learning”. In: EGU General Assembly 2026, EGU26–11471. Solicited presentation.
-Tanaka, A. P. B., P. Renard, J. Straubhaar, X. X. Liang, and D. Lauzon (2026).
+A. P. B. Tanaka, P. Renard, J. Straubhaar, X. X. Liang, and D. Lauzon (2026).
 
 https://doi.org/10.5194/egusphere-egu26-11471
 
-“Natural fracture network generation using graph deep learning”. Submitted.
-Tanaka, A. P. B., X. X. Liang, P. Renard, and J. Straubhaar (2026).
+A. P. B. Tanaka, X. X. Liang, P. Renard, and J. Straubhaar (2026). “Natural fracture network generation using graph deep learning”. 
+In review: Journal of Structural Geology.
 
 
 
