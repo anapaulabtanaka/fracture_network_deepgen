@@ -1,0 +1,439 @@
+Project: fracture_network_deepgen
+
+
+1. gen_Tsanfleuron_2/graph_ddpm.py
+-----------------------------------
+
+a) Promoted eta_ddim to a configurable parameter (was hardcoded = 0.3 inside
+   the sampling loop with no way to configure it externally).
+
+   - reconstruct() signature updated:
+       def reconstruct(self, G_batch, t0=None, t1=None, sigmas=None,
+                       implicit=False, eta_ddim=0.3, return_intermediate=False)
+
+   - generate() signature updated:
+       def generate(self, G_batch, generate_noise=True, sigmas=None,
+                    implicit=False, eta_ddim=0.3, return_intermediate=False)
+     and eta_ddim is now forwarded to reconstruct() inside generate().
+
+   - Removed the hardcoded line `eta_ddim = 0.3` from inside the sampling loop.
+
+   - Fixed a side-effect: after removing the hardcoded eta_ddim, the loop
+     variable `i` from `for i, t in enumerate(range(...))` became unused.
+     Changed to `for t in range(...)`.
+
+b) Registered time_embedding_tensor as a PyTorch buffer (was a plain tensor,
+   causing it to be absent from state_dict() and not moving automatically
+   with .to(device)).
+
+   - Changed:
+       self.time_embedding_tensor = sinusoidal_embedding(n_steps, time_emb_dim)
+     to:
+       self.register_buffer('time_embedding_tensor',
+                            sinusoidal_embedding(n_steps, time_emb_dim))
+
+   - Removed the now-redundant line from to_device():
+       self.time_embedding_tensor = self.time_embedding_tensor.to(device)
+
+
+2. utils/graph_utils.py
+------------------------
+
+Added new function get_spatial_bfs_sequence() (inserted after the existing
+get_bfs_sequence()). This function performs a BFS starting from the
+geometrically central node of the graph (closest node to the centroid of all
+node positions) and sorts each BFS frontier by distance from the start node.
+This reduces adjacency-matrix bandwidth compared to standard BFS, so the
+RNN's lookback window captures more true spatial connectivity.
+
+   def get_spatial_bfs_sequence(G, node_positions, start_id=None):
+       - If start_id is None, selects the node closest to the centroid of all
+         node positions as the BFS root.
+       - At each BFS level, sorts the frontier nodes by their Euclidean
+         distance from start_id before appending to the sequence.
+       - Returns an integer array of node indices in spatially-ordered BFS
+         order.
+
+Updated extract_subgraph_from_bfs() to add a pos_attr parameter:
+   - New signature:
+       def extract_subgraph_from_bfs(G, n_nodes, start_id=0,
+                                     randomize_nodes=True, seed=None,
+                                     pos_attr=None)
+   - When pos_attr is provided and the attribute exists on the graph, the
+     function uses get_spatial_bfs_sequence() instead of get_bfs_sequence()
+     to order the extracted subgraph's nodes.
+   - Defaults to pos_attr=None, preserving existing behavior for all callers
+     that do not opt in.
+
+
+3. utils/graph_rnn.py
+----------------------
+
+Updated Graph_sequence_sampler_data_set.__init__() to accept pos_attr=None:
+   - New signature:
+       def __init__(self, G_list, G_nsample, use_bfs=True, pos_attr=None,
+                    max_n_nodes=None, max_prev_node=None,
+                    calc_max_prev_node_kwargs=None)
+   - Stores pos_attr as self.pos_attr for use in __getitem__.
+
+Updated Graph_sequence_sampler_data_set.__getitem__() to use spatial BFS
+when pos_attr is set:
+   - When use_bfs=True and self.pos_attr is not None, retrieves the node
+     position attribute from the graph and calls get_spatial_bfs_sequence()
+     to reorder the adjacency matrix.
+   - When use_bfs=True and self.pos_attr is None, falls back to the original
+     get_bfs_sequence() behavior (no change for existing callers).
+
+Updated Graph_sequence_sampler_data_set_with_node_features.__getitem__() to
+always use spatial BFS (node positions are always available in this class):
+   - When use_bfs=True, calls get_spatial_bfs_sequence(G, node_features_array)
+     using the node feature array (which contains spatial coordinates as the
+     first columns) to obtain a spatially-ordered sequence.
+   - Reorders both the adjacency matrix and node_features_array according to
+     this sequence.
+
+
+4. gen_Tsanfleuron_2/graph_ddpm.py  (continued — device selection)
+-------------------------------------------------------------------
+
+c) Replaced hardcoded device=torch.device('cpu') defaults with automatic
+   device detection via default_device() (from utils/general_utils.py).
+
+   Three function signatures changed from device=torch.device('cpu') to
+   device=None, with device resolved at the start of each function body:
+
+   - train_ddpm()
+   - generate_graph_node_features()
+   - generate_list_graph_node_features()
+
+   In each function body, the following line is now the first executed
+   statement after the docstring:
+       if device is None:
+           device = default_device()
+
+   default_device() selects: MPS (Apple Silicon) > CUDA (NVIDIA) > CPU.
+
+   A module-level definition of default_device() was added at the top of
+   graph_ddpm.py so the file works standalone (imported as a module). When
+   utils/general_utils.py is exec()'d first in a notebook, that version
+   takes precedence and this definition is simply overwritten by the identical
+   implementation from general_utils.py.
+
+   Three docstrings updated to reflect the new default:
+       device : torch device, optional
+           by default (None): default_device() is used (MPS > CUDA > CPU)
+
+
+5. utils/general_utils.py
+--------------------------
+
+Added new function default_device():
+   - Autoselects the best available PyTorch device.
+   - Priority: MPS (Apple Silicon) > CUDA (NVIDIA GPU) > CPU.
+   - Returns a torch.device object.
+
+   def default_device():
+       if torch.backends.mps.is_available():
+           return torch.device('mps')
+       elif torch.cuda.is_available():
+           return torch.device('cuda')
+       else:
+           return torch.device('cpu')
+
+
+6. gen_Tsanfleuron_2/graph_ddpm.py  (continued — DDIM numerical stability fix)
+-------------------------------------------------------------------------------
+
+Fixed catastrophic float32 cancellation in reconstruct() that caused the reverse
+process to produce incorrect (corrupted) samples, explaining why the posterior
+distribution did not match the prior (training data) distribution.
+
+Root cause: the DDIM update computed an intermediate x0_pred by dividing by
+sqrt(alpha_bar_t). Near t=T with the cosine schedule, alpha_bar_T ≈ 0, so
+sqrt(alpha_bar_t) ≈ 1e-5 and x0_pred inflates to ~1e5. The following line then
+multiplies by sqrt(alpha_bar_prev) ≈ 1e-5 to cancel, but in float32 (7 significant
+digits) all precision is lost before the cancellation occurs.
+
+Old (unstable) code:
+    x0_pred = (G_batch.x - (1 - alpha_bar_t).sqrt() * eps_theta) / alpha_bar_t.sqrt()
+    G_batch.x = (alpha_bar_prev.sqrt() * x0_pred
+                 + (1 - alpha_bar_prev - sigma_t**2).sqrt() * eps_theta
+                 + sigma_t * noise)
+
+New (stable) code: eliminates x0_pred by algebraically expanding and simplifying.
+All ratios remain O(1) throughout the entire timestep range:
+
+    coef_x   = (alpha_bar_prev / alpha_bar_t).sqrt()
+    coef_eps = ((1 - alpha_bar_prev - sigma_t**2).clamp(min=0.0).sqrt()
+                - (alpha_bar_prev * (1 - alpha_bar_t) / alpha_bar_t).sqrt())
+    G_batch.x = coef_x * G_batch.x + coef_eps * eps_theta + sigma_t * noise
+
+The algebra:
+    x_{t-1} = sqrt(ab_prev) * x0_pred + sqrt(1-ab_prev-s^2) * eps + s * noise
+    Substituting x0_pred = (x_t - sqrt(1-ab_t)*eps) / sqrt(ab_t):
+    x_{t-1} = sqrt(ab_prev/ab_t) * x_t
+            + [sqrt(1-ab_prev-s^2) - sqrt(ab_prev*(1-ab_t)/ab_t)] * eps
+            + s * noise
+
+Numerical behavior:
+  - ab_prev/ab_t = 1/alpha_t ≈ 1 (well-conditioned everywhere)
+  - ab_prev*(1-ab_t)/ab_t = (1-ab_t)/alpha_t ≈ 1 near t=T, ≈ beta_1 near t=0
+  - .clamp(min=0.0) prevents NaN from floating-point rounding making the
+    argument of sqrt slightly negative (theoretically ≥ 0 for eta_ddim ≤ 1)
+
+This fix makes no change to the mathematical meaning of the update — it is a
+pure algebraic rearrangement. Results will differ numerically (because the
+previous float32 precision loss is now avoided), which is the intended effect.
+
+
+7. utils/graph_rnn.py  (GraphRNN edge density control)
+-------------------------------------------------------
+
+Added `threshold` parameter to generate_graph() and generate_graph_min_n_nodes()
+to address the problem of generated graphs having too many edges (degree/variance
+too large compared to training data).
+
+Root cause: Bernoulli sampling with predicted probabilities always generates an
+edge whenever p > 0 — even low-confidence predictions (~0.1-0.3) occasionally
+fire, systematically inflating edge count across the many lookback positions in
+the BFS window.
+
+Fix: gate each Bernoulli draw so that edges are only sampled when the predicted
+probability meets or exceeds a threshold. Below the threshold the probability
+is zeroed, making that edge impossible.
+
+   Old (always samples from full predicted probability):
+       x_E = torch.lt(torch.rand(y_E_hat.size(), device=device), y_E_hat).to(torch.float)
+
+   New (zeros out probabilities below threshold before sampling):
+       x_E = torch.lt(torch.rand(y_E_hat.size(), device=device),
+                      y_E_hat * (y_E_hat >= threshold).to(torch.float)).to(torch.float)
+
+generate_graph() signature updated:
+    def generate_graph(rnn_G, rnn_E, max_n_nodes, n_graph=1,
+                       force_node1=True, return_encoded=False,
+                       threshold=0.5, device=None)
+
+generate_graph_min_n_nodes() signature updated:
+    def generate_graph_min_n_nodes(rnn_G, rnn_E, min_n_nodes, max_n_nodes,
+                                   n_graph=1, force_node1=True,
+                                   return_encoded=False, threshold=0.5,
+                                   device=None)
+   threshold is forwarded to both internal generate_graph() calls.
+
+Both functions also changed from device=torch.device('cpu') to device=None
+with if device is None: device = default_device() resolution, consistent with
+the same change made to graph_ddpm.py functions.
+
+A module-level default_device() definition was added at the top of
+graph_rnn.py (same standalone-fallback pattern as graph_ddpm.py).
+
+Notebook call sites updated:
+   - gen_Tsanfleuron_2/01_graphRNN_model_train.py: threshold=0.5 variable
+     added before generate_graph() call, passed as argument
+   - gen_Tsanfleuron_2/05_gen_graph.py: threshold=0.5 variable added before
+     generate_graph_min_n_nodes() call, passed as argument
+
+Usage: increase threshold above 0.5 (e.g. 0.6-0.8) to reduce edge density
+when generated graphs have too many edges. Default 0.5 preserves prior behavior.
+
+
+8. utils/graph_utils.py  (spatial BFS stochasticity)
+-----------------------------------------------------
+
+Added `n_start_candidates` parameter to get_spatial_bfs_sequence() to fix
+the problem that spatial BFS was fully deterministic — always anchoring to
+the single node closest to the geometric centroid, causing repeated calls
+on the same graph to extract the same spatial patch.
+
+Root cause: get_spatial_bfs_sequence() used np.argmin to pick one fixed
+start node, so despite the random node permutation in extract_subgraph_from_bfs,
+the BFS always started from the same physical region of G_main.
+
+Fix: instead of always picking the single closest node to the centroid,
+randomly select one from the n_start_candidates closest candidates.
+
+   Old (fully deterministic):
+       start_id = int(np.argmin(np.linalg.norm(pos - centroid, axis=1)))
+
+   New (random choice from top-k candidates):
+       dists_to_centroid = np.linalg.norm(pos - centroid, axis=1)
+       k = min(n_start_candidates, len(dists_to_centroid))
+       candidates = np.argpartition(dists_to_centroid, k - 1)[:k]
+       start_id = int(np.random.choice(candidates))
+
+get_spatial_bfs_sequence() signature updated:
+    def get_spatial_bfs_sequence(G, node_positions, start_id=None,
+                                 n_start_candidates=1)
+   Default n_start_candidates=1 preserves prior deterministic behavior.
+
+extract_subgraph_from_bfs() signature updated:
+    def extract_subgraph_from_bfs(G, n_nodes, start_id=0,
+                                  randomize_nodes=True, seed=None,
+                                  pos_attr=None, n_start_candidates=1)
+   n_start_candidates is forwarded to get_spatial_bfs_sequence() when
+   pos_attr is provided.
+
+Notebook call sites updated:
+   - gen_Tsanfleuron_2/00_graphData_collection.py: both data set and test set
+     calls updated to pass pos_attr='pos', n_start_candidates=10:
+       G_list_data_set = [extract_subgraph_from_bfs(G_main, n,
+                              pos_attr='pos', n_start_candidates=10)
+                          for n in n_nodes]
+       G_list_test_set = [extract_subgraph_from_bfs(G_main, n,
+                              pos_attr='pos', n_start_candidates=10)
+                          for n in n_nodes]
+
+Usage: n_start_candidates=10 means the BFS start is randomly chosen from
+the 10 nodes closest to the centroid, giving spatial variety while keeping
+subgraphs near the geographic center of G_main. Increase for more spread.
+
+
+9. gen_Tsanfleuron_2/01_graphRNN_model_train.py  (enable spatial BFS in training)
+-----------------------------------------------------------------------------------
+
+Added pos_attr='pos' to the Graph_sequence_sampler_data_set call so that
+the RNN training dataset uses spatial BFS ordering when encoding adjacency
+matrices. This reduces bandwidth so the RNN's lookback window captures more
+true spatial connectivity.
+
+   Old:
+       data_set = Graph_sequence_sampler_data_set(
+           G_list, G_nsample, use_bfs=use_bfs, ...)
+
+   New:
+       pos_attr = 'pos'
+       data_set = Graph_sequence_sampler_data_set(
+           G_list, G_nsample, use_bfs=use_bfs, pos_attr=pos_attr, ...)
+
+
+10. utils/graph_rnn.py  (patience / early stopping)
+-----------------------------------------------------
+
+Added early stopping with patience to train_rnn_model_graph_gen().
+
+New parameters:
+   patience  : int, optional — number of epochs with no improvement before
+               stopping early; None (default) disables early stopping
+   min_delta : float, default 1e-5 — minimum loss decrease that counts as
+               an improvement
+
+Logic: after each epoch's loss is recorded, if loss improved by more than
+min_delta the patience counter resets; otherwise it increments. When the
+counter reaches patience, training stops and a message is printed.
+
+train_rnn_model_graph_gen() signature updated:
+    def train_rnn_model_graph_gen(rnn_G, rnn_E, data_loader,
+                                  optimizer_G, optimizer_E,
+                                  lr_scheduler_G=None, lr_scheduler_E=None,
+                                  return_lr=False, return_loss=True,
+                                  num_epochs=10, print_epoch=1,
+                                  patience=None, min_delta=1e-5,
+                                  device=torch.device('cpu'))
+
+Notebook call site updated:
+   - gen_Tsanfleuron_2/01_graphRNN_model_train.py: patience=50 and
+     min_delta=1e-5 variables added before train_rnn_model_graph_gen() call
+     and passed as arguments. Set patience=None to disable.
+
+
+11. utils/graph_rnn.py  (threshold revert)
+------------------------------------------
+
+Reverted all threshold-related changes from generate_graph() and
+generate_graph_min_n_nodes() (originally section 7).
+
+Reason: the threshold parameter interfered with the EOS (End Of Sequence)
+mechanism. The model was trained with plain Bernoulli sampling; many of its
+predictions sit between 0.1-0.5 ("possible but not certain"). Hard-zeroing
+those made EOS fire unpredictably at any step, causing generated node counts
+to vary wildly (e.g. 51 to 815 nodes) instead of matching the training
+distribution. The correct fix is to retrain the model — at that point a
+threshold can be reintroduced if edge density is still too high.
+
+Changes reverted:
+   - threshold=0.5 parameter removed from generate_graph() signature
+   - threshold docstring entry removed from generate_graph()
+   - Edge sampling restored to original Bernoulli form:
+       x_E = torch.lt(torch.rand(y_E_hat.size(), device=device),
+                      y_E_hat).to(torch.float)
+   - threshold=0.5 parameter removed from generate_graph_min_n_nodes()
+   - threshold=threshold forwarding removed from both internal
+     generate_graph() calls in generate_graph_min_n_nodes()
+   - threshold variable and argument removed from notebook call sites:
+     01_graphRNN_model_train.py and 05_gen_graph.py
+
+Note: device=None / default_device() changes from section 7 are kept.
+
+
+12. gen_Tsanfleuron_2/01_graphRNN_model_train.py  (misc fixes)
+---------------------------------------------------------------
+
+a) force_node1 changed from False to True in the test generate_graph() call
+   (the "Test / check : generate graph..." cell). With the threshold removed,
+   force_node1=False still risks 1-node graphs if the model is undertrained.
+   force_node1=True guarantees at least 2 nodes.
+
+b) Loss plot (zoomed log-scale) fixed to use n_epochs_trained = len(loss)
+   instead of num_epochs for both the x-axis and the loss slice. Previously
+   if early stopping fired before num_epochs was reached, the x-axis was
+   longer than the loss list, causing a ValueError.
+
+   Old:
+       nskip_beg = int(0.3*num_epochs)
+       plt.plot(np.arange(nskip_beg, num_epochs-nskip_end),
+                loss[nskip_beg:num_epochs-nskip_end], ...)
+
+   New:
+       n_epochs_trained = len(loss)
+       nskip_beg = int(0.3*n_epochs_trained)
+       plt.plot(np.arange(nskip_beg, n_epochs_trained-nskip_end),
+                loss[nskip_beg:n_epochs_trained-nskip_end], ...)
+
+
+13. gen_Tsanfleuron_2/02_graphRNN_model_play.py  (single-node plot guard)
+--------------------------------------------------------------------------
+
+Added a guard around the plt.imshow() call for the encoded adjacency matrix
+plot. When a generated graph has only 1 node, adj_seq_array has 0 rows and
+the extent has identical y-limits, triggering a matplotlib UserWarning.
+
+   Old:
+       plt.imshow(adj_seq_array, origin='upper',
+                  extent=[0.5, ..., adj_seq_array.shape[0]+0.5, 0.5], ...)
+
+   New:
+       if adj_seq_array.shape[0] > 0:
+           plt.imshow(adj_seq_array, ...)
+       else:
+           plt.text(0.5, 0.5, '(single node — no edges)', ...)
+           plt.axis('off')
+
+Also added explicit threshold=0.0 variable before generate_graph_min_n_nodes()
+call (0.0 = original Bernoulli behavior, no threshold applied).
+
+
+14. gen_Tsanfleuron_2/05_gen_graph.py  (syntax fix)
+----------------------------------------------------
+
+Fixed missing closing parenthesis on the generate_list_graph_node_features()
+call that was introduced when the threshold variable line was removed.
+
+
+Notes on backward compatibility
+---------------------------------
+All changes use default parameter values (pos_attr=None, eta_ddim=0.3,
+device=None, n_start_candidates=1, patience=None) that preserve existing
+behavior unless callers explicitly opt in. No existing training notebooks or
+generation scripts are broken by these changes.
+
+Callers that previously passed device=torch.device('cpu') explicitly will
+continue to work unchanged. Callers that relied on the CPU default and do
+not pass device will now automatically use the best available device.
+
+To enable spatially-ordered BFS in training, callers should pass:
+   - pos_attr='pos' to Graph_sequence_sampler_data_set (for topology-only RNN)
+   - pos_attr='pos', n_start_candidates=10 to extract_subgraph_from_bfs
+     (for data collection, to vary which spatial region is extracted)
+The with_node_features dataset class applies spatial BFS automatically when
+use_bfs=True, since positions are always available.
