@@ -116,7 +116,7 @@ For transformation of the fracture network interpretation in graphs, definition 
 `Set definition, length and azimuth calculation and storage` : set identification, length and azimuth calculation and storage as attributes.
 
 
-For the generation of fracture networks the examples are grouped in the folders "gen_{scenario_name}". The original examples are from the reference above.
+For the generation of fracture networks the examples are grouped in the folders "gen_{scenario_name}".
 
 `00_graphData_collection.ipynb` : generate a collection of subgraphs (from the main graph) for data set and test set.
 
@@ -133,5 +133,28 @@ For the generation of fracture networks the examples are grouped in the folders 
 `06_gen_graph_anim.ipynb` (optional step) : animation of the denoising process.
 
 `07_gen_graph_stats.ipynb` : compute statistics on generated graphs and on the graphs from the data set.
+
+
+Scenarios description:
+
+With one fracture networks from Tsanfleuron, Alps, Switzerland:
+
+gen_Tsanfleuron: Scenario presented on the paper using GraphRNN and DDPM.
+gen_Tsanfleuron 3 -> eta = 0.3
+gen_Tsanfleuron 4 -> eta = 1 (DDPM)
+gen_Tsanfleuron 5 -> eta = 0 (DDIM)
+gen_Tsanfleuron 6 -> eta = 0.5
+
+gen_graphical_abstract: to generate schematic fracture patterns for the graphical abstract
+
+With open data of fracture from 12 different places:
+
+gen_all_rev -> Collecting 1000 subgraphs from all networks
+gen_all_rev_randcol -> Collecting 1000 subgraphs from all networks, min 100 nodes
+
+
+
+
+
 
 
