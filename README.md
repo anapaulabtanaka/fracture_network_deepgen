@@ -135,7 +135,7 @@ For the generation of fracture networks the examples are grouped in the folders 
 `07_gen_graph_stats.ipynb` : compute statistics on generated graphs and on the graphs from the data set.
 
 
-Scenarios description:
+## Scenario description:
 
 
 With one fracture networks from Tsanfleuron, Alps, Switzerland:
