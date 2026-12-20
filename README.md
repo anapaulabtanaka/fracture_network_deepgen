@@ -137,19 +137,28 @@ For the generation of fracture networks the examples are grouped in the folders 
 
 Scenarios description:
 
+
 With one fracture networks from Tsanfleuron, Alps, Switzerland:
 
+
 gen_Tsanfleuron: Scenario presented on the paper using GraphRNN and DDPM.
+
 gen_Tsanfleuron 3 -> eta = 0.3
+
 gen_Tsanfleuron 4 -> eta = 1 (DDPM)
+
 gen_Tsanfleuron 5 -> eta = 0 (DDIM)
+
 gen_Tsanfleuron 6 -> eta = 0.5
 
 gen_graphical_abstract: to generate schematic fracture patterns for the graphical abstract
 
+
 With open data of fracture from 12 different places:
 
+
 gen_all_rev -> Collecting 1000 subgraphs from all networks
+
 gen_all_rev_randcol -> Collecting 1000 subgraphs from all networks, min 100 nodes
 
 
